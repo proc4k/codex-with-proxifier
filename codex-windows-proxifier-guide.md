@@ -101,10 +101,15 @@ Stop-Process -Name Proxifier -Force   # 或者右键托盘图标 → Exit
 <!-- 3) OpenAI 规则，放在 Default 之前 -->
 <Rule enabled="true">
     <Action type="Proxy">100</Action>
-    <Targets>openai.com; *.openai.com; chatgpt.com; *.chatgpt.com; *.oaistatic.com; *.oaiusercontent.com; openai.org; *.openai.org</Targets>
+    <Targets>openai.com; *.openai.com; chatgpt.com; *.chatgpt.com; *.oaistatic.com; *.oaiusercontent.com; openai.org; *.openai.org; *.launchgiftcards.com</Targets>
     <Name>OpenAI</Name>
 </Rule>
 ```
+
+> **`*.launchgiftcards.com` 为什么写在这里**：设置里 **Usage & billing → Buy a gift card** 打开的是
+> 第三方托管的礼品卡商店（`openai.launchgiftcards.com`，静态资源在 `static.` / `content-s3.` 子域），
+> 它不在 `openai.com` 下。漏掉这条，这个页面就落到 `Default = Direct`，直连后只会显示
+> "Hello! We are unavailable from your location"。
 
 代理本身（`<Proxy id="100" type="SOCKS5">` + 地址端口）通常已经有了，**先确认端口是活的**：
 
@@ -176,13 +181,18 @@ curl.exe -s -o NUL -w "%{http_code}`n" -m 20 --noproxy '*' https://api.openai.co
 
 # 4) 规则外的域名应仍然直连：出口 IP 必须和代理出口不同
 curl.exe -s -m 20 --noproxy '*' https://www.cloudflare.com/cdn-cgi/trace | Select-String '^(ip|loc)='
+
+# 5) 礼品卡商店（第三方域名，最容易漏；期望 200）
+curl.exe -s -m 20 --noproxy '*' -o NUL -w "%{http_code}`n" https://openai.launchgiftcards.com/
 ```
 
 补充：
 
 - 第 2 步返回 `loc=US` 且带出口 IP，说明系统层已经走 Proxifier 的域名规则；
 - 第 4 步如果 `www.cloudflare.com` 的出口 IP 和代理出口一样，说明规则过宽（例如 Default 被设成代理）；
-- `cdn.oaistatic.com` 返回 404、`openai.com` 返回 403 都是正常的，只判断"不是 000"。
+- `cdn.oaistatic.com` 返回 404、`openai.com` 返回 403 都是正常的，只判断"不是 000"；
+- 第 5 步是例外：礼品卡商店返回 403（页面里带 `unavailable from your location`）说明它还是直连，
+  需要在 OpenAI 规则里加 `*.launchgiftcards.com`；返回 200 才算被代理接管。
 
 ---
 
@@ -247,6 +257,23 @@ Get-Service ProxifierDrv
 可以。`File → Export Profile` 导出 `.ppx`（可能含代理地址/密码），对方 `File → Import Profile`
 再改成本机地址即可。profile 是 XML，也可以直接改文本。
 
+**Q10：点「Buy a gift card」只看到一个 "We are unavailable from your location" 页面？**
+礼品卡商店是**第三方域名** `openai.launchgiftcards.com`（Launch Gift Cards 托管，静态资源在
+`static.launchgiftcards.com` / `content-s3.launchgiftcards.com`），不在 `openai.com` / `chatgpt.com` 规则范围内。
+它落到 `Default = Direct` 后直连出去，对方按 IP 所在地返回拦截页 —— 整个页面只有
+"Hello! / We are unavailable from your location / Need help? Please visit Customer Support"。
+
+处理：
+
+1. 在 OpenAI 规则的 Targets 末尾加上 `*.launchgiftcards.com`（见 3.3）；
+2. 退出 Proxifier 再改 profile（它退出时会回写，见 Q1），改完启动并 `ipconfig /flushdns`；
+3. 完全退出并重开 Codex —— 应用自己缓存了 DNS 和连接；
+4. 验证：`curl.exe -s -m 20 --noproxy '*' -o NUL -w "%{http_code}" https://openai.launchgiftcards.com/` 期望 `200`。
+
+收银台里还有 Stripe（`js.stripe.com` / `api.stripe.com`）这类第三方依赖，一般不用代理也能加载；
+如果走到支付那一步卡住，再补对应域名。想给"应用内打开的所有页面"兜底，可以加一条**按应用**的规则
+（Applications = `Codex.exe`，Targets 留空 = 任意目标，Action = Proxy），放在 `Default` 之前。
+
 ---
 
 ## 七、回退
@@ -300,7 +327,7 @@ ipconfig /flushdns
 4. **系统层**（不带任何代理设置）`chatgpt.com` 是否为 fake-IP、能否走代理，
    规则外域名（Cloudflare）出口是否和代理出口不同；
 5. Codex 是否连了已知 DoH 服务商；
-6. 一批 OpenAI 域名的实际可达性；
+6. 一批 OpenAI 域名的实际可达性，以及第三方礼品卡商店（`openai.launchgiftcards.com`）是否被地域拦截；
 7. Codex 可执行文件路径与版本（Electron 单文件无版本资源时读 `~/.codex/config.toml`），
    并记录"最后一次全部通过"的版本到 `%LOCALAPPDATA%\codex-net-doctor\last-good-version`。
 
@@ -349,7 +376,7 @@ ipconfig /flushdns
         </Rule>
         <Rule enabled="true">
             <Action type="Proxy">100</Action>
-            <Targets>openai.com; *.openai.com; chatgpt.com; *.chatgpt.com; *.oaistatic.com; oaistatic.com; *.oaiusercontent.com; oaiusercontent.com; openai.org; *.openai.org</Targets>
+            <Targets>openai.com; *.openai.com; chatgpt.com; *.chatgpt.com; *.oaistatic.com; oaistatic.com; *.oaiusercontent.com; oaiusercontent.com; openai.org; *.openai.org; *.launchgiftcards.com</Targets>
             <Name>OpenAI</Name>
         </Rule>
         <Rule enabled="true">

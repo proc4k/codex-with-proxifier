@@ -14,7 +14,7 @@
       4. 系统层（不带任何代理设置）chatgpt.com 是否为 fake-IP 并真正走代理，
          规则外域名是否仍然直连；
       5. Codex 是否连了已知 DoH 服务商；
-      6. 一批 OpenAI 域名的可达性；
+      6. 一批 OpenAI 域名的可达性，以及第三方礼品卡商店（openai.launchgiftcards.com）是否被地域拦截；
       7. Codex 可执行文件路径与版本（升级后最容易变的部分）。
 
 .PARAMETER Quiet
@@ -153,6 +153,8 @@ function Test-Socks5([string]$Addr, [int]$Port) {
 
 $DohIps = @('1.1.1.1', '1.0.0.1', '8.8.8.8', '8.8.4.4', '9.9.9.9', '149.112.112.112', '2606:4700:4700::1111')
 $ProbeHosts = @('openai.com', 'chatgpt.com', 'auth.openai.com', 'api.openai.com', 'cdn.oaistatic.com', 'ab.chatgpt.com', 'www.chatgpt.com')
+# 礼品卡商店是第三方域名（不在 openai.com 下），最容易漏规则
+$GiftCardUrl = 'https://openai.launchgiftcards.com/'
 
 $ProfileDir = Join-Path $env:APPDATA 'Proxifier4\Profiles'
 $SettingsKey = 'HKCU:\Software\Initex\Proxifier\Settings'
@@ -307,6 +309,17 @@ if ($PpxPath) {
             Hint '新增规则：Targets = openai.com; *.openai.com; chatgpt.com; *.chatgpt.com; *.oaistatic.com; *.oaiusercontent.com；Action = 你的代理。'
         }
 
+        $giftCovered = $false
+        foreach ($r in $rules) {
+            if ("$($r.Action.type)" -eq 'Proxy' -and "$($r.Targets)" -match 'launchgiftcards') { $giftCovered = $true }
+        }
+        if ($giftCovered) {
+            Ok 'OpenAI 规则覆盖礼品卡商店（*.launchgiftcards.com）'
+        } else {
+            Note 'OpenAI 规则里没有 *.launchgiftcards.com：设置 → Usage & billing → Buy a gift card 会直连并被地域拦截'
+            Hint '在 OpenAI 规则的 Targets 末尾加上 ; *.launchgiftcards.com（见指南 Q10）。'
+        }
+
         $hasLocalhost = $false
         if ($rules.Count -gt 0 -and "$($rules[0].Targets)" -match '127\.0\.0\.1') { $hasLocalhost = $true }
         if ($hasLocalhost) { Ok '第一条是本机/内网直连规则' }
@@ -455,6 +468,23 @@ foreach ($h in $ProbeHosts) {
     $code = Get-HttpCode "https://$h/" $null
     if ($code -and $code -ne '000') { Ok "$h（HTTP $code）" }
     else { Bad "$h 不可达（000）" }
+}
+
+# 礼品卡商店：被地域拦截时返回 403 + "unavailable from your location"
+$giftCode = Get-HttpCode $GiftCardUrl $null
+if ($giftCode -eq '200') {
+    Ok '礼品卡商店可访问（openai.launchgiftcards.com HTTP 200）'
+} elseif ($giftCode -eq 'n/a') {
+    Note '没有 curl.exe，跳过礼品卡商店检查'
+} else {
+    $giftBody = Invoke-CurlText @('-s', '-m', '20', '--noproxy', '*', $GiftCardUrl)
+    if ($giftBody -and $giftBody -match 'unavailable from your location') {
+        Note '礼品卡商店被地域拦截：openai.launchgiftcards.com 返回 "unavailable from your location"'
+        Hint '在 OpenAI 规则的 Targets 里加 *.launchgiftcards.com，再完全退出并重开 Codex。'
+    } else {
+        Note "礼品卡商店返回 HTTP $giftCode（点 Buy a gift card 前先确认这条规则）"
+        Hint '若打不开，检查 OpenAI 规则是否包含 *.launchgiftcards.com。'
+    }
 }
 
 # ---------- 7. 版本与路径 ----------
