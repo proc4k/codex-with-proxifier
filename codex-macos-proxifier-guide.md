@@ -51,7 +51,7 @@ ChatGPT.app 是 Chromium 内核，会先尝试 HTTP/3（UDP 443）。Proxifier �
 
 ## 二、原理：Proxifier 的 fake-IP 机制
 
-Proxifier 对**它能拦截到的 DNS 查询**返回一个 fake-IP（实测形如 `0.0.168.x`、`0.0.171.x`），
+Proxifier 对**它能拦截到的 DNS 查询**返回一个 fake-IP（落在 `0.0.0.0/8`，实测形如 `0.0.168.x`、`0.0.171.x`、`0.2.17.x`），
 应用去连这个 fake-IP 时，Proxifier 反查出原始域名，再按**域名规则**把连接交给 SOCKS5，由代理解析真实地址。
 
 因此有两个硬性条件：
@@ -112,10 +112,15 @@ cp ~/Library/Containers/com.initex.proxifier.v3.macos/Data/Profiles/<当前 prof
 <!-- 3) 新增 OpenAI 规则，放在 Default 之前 -->
 <Rule enabled="true">
     <Name>OpenAI</Name>
-    <Targets>openai.com; *.openai.com; chatgpt.com; *.chatgpt.com; *.oaistatic.com; *.oaiusercontent.com; *.openai.org</Targets>
+    <Targets>openai.com; *.openai.com; chatgpt.com; *.chatgpt.com; *.oaistatic.com; *.oaiusercontent.com; *.openai.org; *.launchgiftcards.com</Targets>
     <Action type="Proxy">100</Action>
 </Rule>
 ```
+
+> **`*.launchgiftcards.com` 为什么写在这里**：设置里 **Usage & billing → Buy a gift card** 打开的是
+> 第三方托管的礼品卡商店（`openai.launchgiftcards.com`，静态资源在 `static.` / `content-s3.` 子域），
+> 它不在 `openai.com` 下。漏掉这条，这个页面就落到 `Default = Direct`，直连后只会显示
+> "Hello! We are unavailable from your location" —— 看起来像账号/订阅问题，其实只是规则没覆盖。
 
 代理本身（`<Proxy id="100" type="SOCKS5">` + `127.0.0.1:1234`）通常已经有了，没有就补上。
 
@@ -144,7 +149,7 @@ sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder
 ## 四、验证（不用启动 Codex）
 
 ```sh
-# 1) 域名应变成 Proxifier 的 fake-IP（0.0.x.x），而不是 157.240.x / 173.236.x 这类假地址
+# 1) 域名应变成 Proxifier 的 fake-IP（0.x.x.x），而不是 157.240.x / 173.236.x 这类假地址
 host chatgpt.com
 
 # 2) 期望 loc=US，ip 是你的代理出口 IP
@@ -155,14 +160,19 @@ curl -s -o /dev/null -w "%{http_code}\n" https://api.openai.com/v1/models
 
 # 4) 规则外的域名应仍然是本地直连（不误伤）
 curl -s https://www.cloudflare.com/cdn-cgi/trace | grep -E "^(ip|loc)="
+
+# 5) 礼品卡商店（第三方域名，最容易漏；期望 200）
+curl -s --noproxy '*' -o /dev/null -w "%{http_code}\n" -m 20 https://openai.launchgiftcards.com/
 ```
 
 补充：
 
-- `host` 返回 `0.0.x.x` 说明 DNS 已被 Proxifier 接管；
+- `host` 返回 `0.x.x.x`（`0.0.0.0/8` 里的地址）说明 DNS 已被 Proxifier 接管；
 - `dig` 在 Proxifier 接管 DNS 后可能报 `malformed message packet`，这是正常现象，用 `host` / `curl` 验证即可；
 - `chatgpt.com/` 根路径对 curl 返回 403 是 Cloudflare 的 bot 拦截，不代表代理失败，
-  以 `/cdn-cgi/trace` 的结果为准。
+  以 `/cdn-cgi/trace` 的结果为准；
+- 第 5 步返回 403、且页面里有 `unavailable from your location`，说明这条连接还是直连
+  （OpenAI 规则的 Targets 里缺 `*.launchgiftcards.com`），返回 200 才算被代理接管。
 
 ---
 
@@ -210,6 +220,23 @@ TUN 模式（sing-box / Mihomo 的 fake-IP + 透明代理），在 IP 层接管�
 **Q5：为什么会话内 `dig` 报 malformed？**
 Proxifier 接管 53 端口后返回的是自己的合成应答，`dig` 解析不了，不影响实际使用。
 
+**Q6：点「Buy a gift card」只看到一个 "We are unavailable from your location" 页面？**
+礼品卡商店是**第三方域名** `openai.launchgiftcards.com`（Launch Gift Cards 托管，静态资源在
+`static.launchgiftcards.com` / `content-s3.launchgiftcards.com`），不在 `openai.com` / `chatgpt.com` 规则范围内。
+它落到 `Default = Direct` 后直连出去，对方按 IP 所在地返回拦截页 —— 整个页面只有
+"Hello! / We are unavailable from your location / Need help? Please visit Customer Support"。
+
+处理：
+
+1. 在 OpenAI 规则的 Targets 末尾加上 `*.launchgiftcards.com`（见 3.4）；
+2. 退出 Proxifier 再改 profile（见 3.3），改完启动并刷新 DNS；
+3. **完全退出并重开 ChatGPT.app** —— 应用自己缓存了 DNS 和连接，不重启还是会命中旧的直连；
+4. 验证：`curl -s --noproxy '*' -o /dev/null -w "%{http_code}\n" https://openai.launchgiftcards.com/` 期望 `200`。
+
+收银台里还有 Stripe（`js.stripe.com` / `api.stripe.com`）这类第三方依赖，一般不用代理也能加载；
+如果走到支付那一步卡住，再补对应域名。想给"应用内打开的所有页面"兜底，可以加一条**按应用**的规则
+（Applications = `ChatGPT`，Targets 留空 = 任意目标，Action = Proxy），放在 `Default` 之前。
+
 ---
 
 ## 七、回退
@@ -248,7 +275,7 @@ fake-IP（`0.0.x.x`）本身不含个人信息，保持原样显示。想把输�
 3. 本地 SOCKS5 端口是否监听、经代理能否访问 `chatgpt.com` 并拿到境外出口；
 4. **系统层**（不带任何代理环境变量）`chatgpt.com` 是否解析成 fake-IP、能否走代理、规则外域名是否仍直连；
 5. 应用是否连了已知 DoH 服务商（`1.1.1.1:443`、`8.8.8.8:443` 等）；
-6. 一批 OpenAI 域名的实际可达性；
+6. 一批 OpenAI 域名的实际可达性，以及第三方礼品卡商店（`openai.launchgiftcards.com`）是否被地域拦截；
 7. App 版本与 `codex` 可执行文件路径是否还在（升级后最容易变的部分），并记录"最后一次全部通过"的版本。
 
 退出码：`0` 全部通过、`1` 有失败项、`2` 只有警告。失败时会给出对应修复建议。
@@ -295,7 +322,7 @@ fake-IP（`0.0.x.x`）本身不含个人信息，保持原样显示。想把输�
         </Rule>
         <Rule enabled="true">
             <Name>OpenAI</Name>
-            <Targets>openai.com; *.openai.com; chatgpt.com; *.chatgpt.com; *.oaistatic.com; *.oaiusercontent.com; *.openai.org</Targets>
+            <Targets>openai.com; *.openai.com; chatgpt.com; *.chatgpt.com; *.oaistatic.com; *.oaiusercontent.com; *.openai.org; *.launchgiftcards.com</Targets>
             <Action type="Proxy">100</Action>
         </Rule>
         <Rule enabled="true">

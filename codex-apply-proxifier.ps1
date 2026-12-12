@@ -175,7 +175,7 @@ $ruleBlocks = New-Object System.Collections.ArrayList
 [void]$ruleBlocks.Add(@"
 		<Rule enabled="true">
 			<Action type="Proxy">100</Action>
-			<Targets>openai.com; *.openai.com; chatgpt.com; *.chatgpt.com; *.oaistatic.com; oaistatic.com; *.oaiusercontent.com; oaiusercontent.com; openai.org; *.openai.org; *.chatgpt.livekit.cloud</Targets>
+			<Targets>openai.com; *.openai.com; chatgpt.com; *.chatgpt.com; *.oaistatic.com; oaistatic.com; *.oaiusercontent.com; oaiusercontent.com; openai.org; *.openai.org; *.chatgpt.livekit.cloud; *.launchgiftcards.com</Targets>
 			<Name>OpenAI</Name>
 		</Rule>
 "@)

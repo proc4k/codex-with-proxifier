@@ -85,6 +85,16 @@ Windows：
 脚本只读，不改配置、不重启进程；唯一写入是"最后一次全部通过"的版本记录
 （macOS `~/.cache/codex-net-doctor/`，Windows `%LOCALAPPDATA%\codex-net-doctor\`）。
 
+## 容易被漏掉的域名
+
+`*.openai.com` / `*.chatgpt.com` 覆盖不到 App 里打开的所有页面。实测漏掉会直接"报错"的：
+
+| 域名 | 出现在哪 | 漏掉时的现象 |
+|---|---|---|
+| `*.launchgiftcards.com` | 设置 → Usage & billing → **Buy a gift card**（第三方礼品卡商店，`openai.launchgiftcards.com`） | 整页只有 "Hello! We are unavailable from your location"，看起来像账号/地区限制，其实是这条连接直连出去被拦了 |
+
+两边的自检脚本都会检查这一项；规则写法见各平台指南里的 OpenAI 规则（`Targets`）。
+
 ## 依赖
 
 - **Windows**：Windows 10/11、PowerShell 5.1+、`curl.exe`（系统自带）、Proxifier 4.x；
